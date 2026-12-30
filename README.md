@@ -80,7 +80,7 @@ GPU acceleration is currently disabled by default because CPU compression perfor
 - [x] Parallel CPU processing
 - [x] Intelligent compression selection
 - [x] Automated correctness and compatibility testing
-- [ ] Native Windows context menu integration
+- [x] Native Windows context menu integration
 - [ ] Compression and extraction progress windows
 - [ ] Archive viewer
 - [ ] Additional archive formats
