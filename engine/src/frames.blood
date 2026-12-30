@@ -1,0 +1,135 @@
+namespace bloodzip
+
+priv const CHUNK: u64 = 1_048_576
+
+priv struct FrameInput {
+    format: Format,
+    data: Vec<u8>,
+}
+
+priv fn encode_frame(job: FrameInput) -> Vec<u8> {
+    if job.format == .Zstd {
+        std.compress.zstd.compress(job.data)
+    } else {
+        lz4.compress_frame_with_options(job.data, lz4.FrameOptions { block_size: .M1 })
+    }
+}
+
+priv fn compress_frames(options: Options, input: u64, output: u64) needs { Native, std.tasks.Tasks } fails { Error } {
+    let emitted = false
+    let eof = false
+    while !eof {
+        let jobs = Vec.new<FrameInput>()
+        for _ in 0..options.threads {
+            poll()?
+            let bytes = Vec.filled<u8>(CHUNK, 0)
+            let count = Native.read(input, mut bytes.slice_mut(0, CHUNK))
+            if count < 0 { fail Error.Io }
+            bytes.truncate(count.to_u64())
+            if count > 0 || (!emitted && jobs.is_empty()) {
+                jobs.push(FrameInput { format: options.format, data: move bytes })
+            }
+            if count.to_u64() < CHUNK {
+                eof = true
+                break
+            }
+        }
+        let frames = std.tasks.par_map(jobs, |job: FrameInput| -> Vec<u8> { encode_frame(job) })
+        for index in 0..frames.len() {
+            poll()?
+            write(output, frames[index])?
+            if options.progress { Native.progress_add(jobs[index].data.len(), 0) }
+            emitted = true
+        }
+    }
+}
+
+priv fn decode_zstd(options: Options, input: u64, output: u64) needs { Native } fails { Error } {
+    let decoder = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions.strict_window(options.max_output, 67_108_864))
+    let bytes = Vec.filled<u8>(CHUNK, 0)
+    let decoded = Vec.with_capacity<u8>(CHUNK)
+    while true {
+        poll()?
+        let count = Native.read(input, mut bytes.slice_mut(0, CHUNK))
+        if count < 0 { fail Error.Io }
+        let available = count.to_u64()
+        if available == 0 { break }
+        let at: u64 = 0
+        while true {
+            poll()?
+            decoded.clear()
+            let (consumed, produced) = decoder.push_bounded(bytes[at..available], CHUNK, mut decoded) ?? fail Error.InvalidArchive
+            write(output, decoded)?
+            if options.progress { Native.progress_add(decoded.len(), 0) }
+            at += consumed
+            if at == available && produced < CHUNK { break }
+            if consumed == 0 && produced == 0 { fail Error.InvalidArchive }
+        }
+    }
+    decoded.clear()
+    let _ = decoder.finish_reuse(mut decoded) ?? fail Error.InvalidArchive
+    if decoder.frames() == 0 { fail Error.InvalidArchive }
+    write(output, decoded)?
+    if options.progress { Native.progress_add(decoded.len(), 0) }
+}
+
+priv fn decode_lz4(options: Options, input: u64, output: u64) needs { Native } fails { Error } {
+    let context = Native.lz4_open()
+    if context == 0 { fail Error.Io }
+    defer Native.lz4_close(context)
+    let bytes = Vec.filled<u8>(CHUNK, 0)
+    let decoded = Vec.filled<u8>(CHUNK, 0)
+    let remaining = options.max_output
+    let hint: i64 = 1
+    while true {
+        poll()?
+        let count = Native.read(input, mut bytes.slice_mut(0, CHUNK))
+        if count < 0 { fail Error.Io }
+        let available = count.to_u64()
+        if available == 0 { break }
+        let at: u64 = 0
+        while at < available {
+            poll()?
+            let used: u64 = 0
+            let produced: u64 = 0
+            hint = Native.lz4_pull(context, bytes[at..available], mut decoded.slice_mut(0, CHUNK), mut used, mut produced)
+            if hint < 0 || (used == 0 && produced == 0) { fail Error.InvalidArchive }
+            if produced > remaining { fail Error.OutputLimit }
+            remaining -= produced
+            at += used
+            write(output, decoded[0..produced])?
+            if options.progress { Native.progress_add(produced, 0) }
+        }
+    }
+    if hint != 0 { fail Error.InvalidArchive }
+}
+
+priv fn process_frames(options: Options, target: str) needs { Native, std.mem.Arena, std.tasks.Tasks, std.sys.Stdio } fails { Error } {
+    let input = Native.open(cpath(options.input)?, 0)
+    if input == 0 { fail Error.Io }
+    defer { let _ = Native.close(input) }
+    let output = Native.open(cpath(target)?, 1)
+    if output == 0 { fail Error.Io }
+    let open = true
+    errdefer {
+        if open { let _ = Native.close(output) }
+    }
+    if options.progress {
+        let length = if options.unpack { -1i64 } else { Native.length(input) }
+        let basename = std.path.file_name_in(.Windows, options.input) ?? options.input.clone()
+        Native.progress_begin(if length >= 0 { 1 } else { 0 }, if length >= 0 { length.to_u64() } else { 0 }, 1, basename)
+    }
+    let eligible = !options.unpack && options.format == .Zstd &&
+        (options.mode == .Gpu || (options.experimental_gpu && options.mode == .Auto && Native.length(input) >= 33_554_432))
+    let gpu = if eligible { Native.gpu_open() } else { 0 }
+    defer { if gpu != 0 { Native.gpu_close(gpu) } }
+    if options.mode == .Gpu && gpu == 0 { fail Error.GpuUnavailable }
+    if gpu != 0 { compress_zstd_gpu(options, input, output, gpu)? }
+    else if !options.unpack { compress_frames(options, input, output)? }
+    else if options.format == .Zstd { decode_zstd(options, input, output)? }
+    else { decode_lz4(options, input, output)? }
+    let closed = Native.close(output)
+    open = false
+    if closed != 1 { fail Error.Io }
+    if options.progress { Native.progress_add(0, 1) }
+}

@@ -1,0 +1,15 @@
+{"corpus": "game", "level": 3, "threads": 1, "archive_bytes": 335681008, "seconds": 9.31403, "peak_ram_mib": 10.57, "cpu_percent": 6.01, "board_peak_vram_mib": 2135.74, "board_mean_gpu_percent": 50.43, "gpu_samples": 180}
+{"corpus": "game", "level": 3, "threads": 8, "archive_bytes": 335681008, "seconds": 8.89821, "peak_ram_mib": 12.13, "cpu_percent": 6.23, "board_peak_vram_mib": 2135.74, "board_mean_gpu_percent": 38.82, "gpu_samples": 171}
+{"corpus": "game", "level": 3, "threads": 16, "archive_bytes": 335681008, "seconds": 8.7625, "peak_ram_mib": 13.38, "cpu_percent": 6.22, "board_peak_vram_mib": 2132.68, "board_mean_gpu_percent": 31.28, "gpu_samples": 169}
+{"corpus": "game", "level": 0, "threads": 8, "archive_bytes": 336912742, "seconds": 0.98862, "peak_ram_mib": 11.3, "cpu_percent": 6.22, "board_peak_vram_mib": 2132.43, "board_mean_gpu_percent": 22, "gpu_samples": 19}
+{"corpus": "single", "level": 3, "threads": 1, "archive_bytes": 201649831, "seconds": 5.46697, "peak_ram_mib": 4.93, "cpu_percent": 6.25, "board_peak_vram_mib": 2132.43, "board_mean_gpu_percent": 34.47, "gpu_samples": 106}
+{"corpus": "single", "level": 3, "threads": 8, "archive_bytes": 201649831, "seconds": 5.56936, "peak_ram_mib": 4.99, "cpu_percent": 6.22, "board_peak_vram_mib": 2132.74, "board_mean_gpu_percent": 25.3, "gpu_samples": 108}
+{"corpus": "single", "level": 3, "threads": 16, "archive_bytes": 201649831, "seconds": 5.55759, "peak_ram_mib": 4.94, "cpu_percent": 6.24, "board_peak_vram_mib": 2132.74, "board_mean_gpu_percent": 48.7, "gpu_samples": 107}
+{"corpus": "single", "level": 0, "threads": 8, "archive_bytes": 268435664, "seconds": 0.7532, "peak_ram_mib": 4.91, "cpu_percent": 6.22, "board_peak_vram_mib": 2132.37, "board_mean_gpu_percent": 49.93, "gpu_samples": 14}
+{"corpus": "startup", "seconds": 0.0143, "peak_ram_mib": 4.48, "cpu_percent": 0.0, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}
+{"corpus": "startup", "seconds": 0.0121, "peak_ram_mib": 4.48, "cpu_percent": 0.0, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}
+{"corpus": "startup", "seconds": 0.01225, "peak_ram_mib": 4.48, "cpu_percent": 7.97, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}
+{"corpus": "startup", "seconds": 0.01223, "peak_ram_mib": 4.48, "cpu_percent": 0.0, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}
+{"corpus": "startup", "seconds": 0.01185, "peak_ram_mib": 4.48, "cpu_percent": 0.0, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}
+{"corpus": "startup", "seconds": 0.01192, "peak_ram_mib": 4.49, "cpu_percent": 0.0, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}
+{"corpus": "startup", "seconds": 0.01211, "peak_ram_mib": 4.48, "cpu_percent": 8.06, "board_peak_vram_mib": "", "board_mean_gpu_percent": "", "gpu_samples": 0}

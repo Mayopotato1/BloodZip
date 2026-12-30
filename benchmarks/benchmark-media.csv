@@ -1,0 +1,13 @@
+case,repetition,tool,codec,operation,input_bytes,archive_bytes,archive_percent,throughput_mb_s,integrity,seconds,peak_ram_mib,cpu_percent,board_peak_vram_mib,board_mean_gpu_percent,gpu_samples
+media,1,FluxZip,ZIP/Deflate,pack,51257964,50495533,98.513,60.28,,0.85039,22.83,6.89,2217.67,4.56,16
+media,1,FluxZip,ZIP/Deflate,unpack,51257964,50495533,98.513,194.59,sha256-ok,0.26341,4.98,5.93,2217.86,4.8,5
+media,1,7-Zip,ZIP/Deflate,pack,51257964,50594973,98.707,85.29,,0.60098,58.27,10.4,2284.12,12.91,11
+media,1,7-Zip,ZIP/Deflate,unpack,51257964,50594973,98.707,219.67,sha256-ok,0.23334,8.68,5.86,2284.12,25,4
+media,2,7-Zip,ZIP/Deflate,pack,51257964,50594973,98.707,84.38,,0.60743,59.32,11.25,2290.75,6.33,12
+media,2,7-Zip,ZIP/Deflate,unpack,51257964,50594973,98.707,228.95,sha256-ok,0.22388,8.67,6.11,2290.62,8,4
+media,2,FluxZip,ZIP/Deflate,pack,51257964,50495533,98.513,60.06,,0.85342,23.21,7.9,2290.62,6.5,16
+media,2,FluxZip,ZIP/Deflate,unpack,51257964,50495533,98.513,207.92,sha256-ok,0.24653,4.98,6.34,2290.62,7.8,5
+media,3,FluxZip,ZIP/Deflate,pack,51257964,50495533,98.513,60.27,,0.85054,23.22,6.2,2290.62,7.88,16
+media,3,FluxZip,ZIP/Deflate,unpack,51257964,50495533,98.513,194.87,sha256-ok,0.26304,4.98,6.31,2290.62,5.8,5
+media,3,7-Zip,ZIP/Deflate,pack,51257964,50594973,98.707,87.38,,0.58658,58.69,10.82,2290.62,8.27,11
+media,3,7-Zip,ZIP/Deflate,unpack,51257964,50594973,98.707,219.6,sha256-ok,0.23341,8.67,6.28,2290.62,5,4

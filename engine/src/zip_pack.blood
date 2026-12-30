@@ -1,0 +1,236 @@
+namespace bloodzip
+
+priv struct ZipJob {
+    index: u64,
+    path: str,
+    offset: u64,
+    size: u64,
+    last: bool,
+    level: u8,
+    adaptive_store: bool,
+}
+
+priv struct ZipPiece {
+    data: Vec<u8>,
+    size: u64,
+    crc: u32,
+    method: u16,
+}
+
+priv struct ZipReply {
+    index: u64,
+    piece: Result<ZipPiece, Error>,
+}
+
+priv struct PackState {
+    writer: ZipWriter,
+    header: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256),
+    pending: Map<u64, Result<ZipPiece, Error>> = Map.new(),
+    queued: u64 = 0,
+    next: u64 = 0,
+}
+
+priv fn read_range(input: u64, at: u64, count: u64, mut bytes: Vec<u8>) needs { Native } fails { Error } {
+    if Native.seek(input, at) != 1 { fail Error.Io }
+    bytes.resize_u8(count, 0)
+    if Native.read(input, mut bytes.slice_mut(0, count)) != count.to_i64() { fail Error.Io }
+}
+
+priv fn no_gain(data: [u8], mut scratch: deflate.CompressScratch, mut sample: Vec<u8>) -> bool {
+    sample.clear()
+    deflate.compress_chunk(data, 1, true, mut scratch, mut sample)
+    sample.len() * 100 >= data.len() * 98
+}
+
+priv fn choose_level(item: Source, options: Options, mut bytes: Vec<u8>, mut sample: Vec<u8>,
+                     mut scratch: deflate.CompressScratch) -> u8 needs { Native, std.mem.Arena } fails { Error } {
+    if item.directory || options.level == 0 { return 0 }
+    if !options.adaptive_store || item.size <= ZIP_CHUNK { return options.level.to_u8() }
+    let input = Native.open(cpath(item.path)?, 0)
+    if input == 0 { fail Error.Io }
+    defer { let _ = Native.close(input) }
+    let sample_size: u64 = 32768
+    for i in 0u64..7u64 {
+        poll()?
+        // Evenly spaced samples avoid deciding the method from a header or file extension.
+        let offset = ((item.size - sample_size) / 6) * i
+        read_range(input, offset, sample_size, mut bytes)?
+        if !no_gain(bytes, mut scratch, mut sample) { return options.level.to_u8() }
+    }
+    0
+}
+
+priv fn encode_zip_job(job: ZipJob, mut data: Vec<u8>, mut scratch: deflate.CompressScratch,
+                       mut sample: Vec<u8>) -> ZipPiece needs { Native } fails { Error } {
+    poll()?
+    let out = Vec.new<u8>()
+    if job.size == 0 { return ZipPiece { data: move out, size: 0, crc: 0, method: 0 } }
+    provide { std.mem.Arena } {
+        let input = Native.open(cpath(job.path)?, 0)
+        if input == 0 { fail Error.Io }
+        defer { let _ = Native.close(input) }
+        if job.last && Native.length(input) != (job.offset + job.size).to_i64() { fail Error.Io }
+        read_range(input, job.offset, job.size, mut data)?
+    }
+    let crc = std.hash.crc32(data)
+    if job.level == 0 {
+        out.push_bytes(data)
+        return ZipPiece { data: move out, size: job.size, crc, method: 0 }
+    }
+    let whole = job.offset == 0 && job.last
+    if whole && job.adaptive_store && job.size >= 65_536 && no_gain(data[0..32768], mut scratch, mut sample) &&
+        no_gain(data[job.size - 32768..job.size], mut scratch, mut sample) {
+        out.push_bytes(data)
+        return ZipPiece { data: move out, size: job.size, crc, method: 0 }
+    }
+    deflate.compress_chunk(data, job.level, job.last, mut scratch, mut out)
+    if whole && out.len() >= data.len() {
+        out.clear()
+        out.push_bytes(data)
+        return ZipPiece { data: move out, size: job.size, crc, method: 0 }
+    }
+    ZipPiece { data: move out, size: job.size, crc, method: 8 }
+}
+
+priv fn zip_pack_worker(jobs: std.sync.Channel<ZipJob>, replies: std.sync.Channel<ZipReply>) needs { Native } {
+    let data = Vec.new<u8>()
+    let sample = Vec.new<u8>()
+    let scratch = deflate.CompressScratch.new()
+    while true {
+        let job = jobs.recv() ?? return
+        let piece = try encode_zip_job(job, mut data, mut scratch, mut sample)
+        if replies.send(ZipReply { index: job.index, piece: move piece }).is_err() { return }
+    }
+}
+
+priv fn ordered_piece(replies: std.sync.Channel<ZipReply>, mut state: PackState) -> ZipPiece fails { Error } {
+    let index = state.next
+    state.next += 1
+    if state.pending.remove(index) is .Some(result) { return result? }
+    while true {
+        let reply = replies.recv() ?? fail Error.Io
+        if reply.index == index { return reply.piece? }
+        let _ = state.pending.insert(reply.index, move reply.piece)
+    }
+    fail Error.Io
+}
+
+priv fn zip_take(item: Source, chunks: u64, mut record: ZipRecord, replies: std.sync.Channel<ZipReply>,
+                 mut state: PackState) needs { Native } fails { Error } {
+    poll()?
+    let piece = ordered_piece(replies, mut state)?
+    if record.size == 0 {
+        record.method = piece.method
+        record.start = state.writer.offset
+        if chunks == 1 {
+            record.size = piece.size
+            record.crc = piece.crc
+            record.compressed = piece.data.len()
+            zip_header(mut state.writer, item.name, record, mut state.header)?
+            append_zip(mut state.writer, piece.data)?
+            return
+        }
+        zip_header(mut state.writer, item.name, record, mut state.header)?
+    }
+    if record.method != piece.method { fail Error.Io }
+    record.crc = crc_append(record.crc, piece.crc, piece.size)
+    record.size += piece.size
+    record.compressed += piece.data.len()
+    append_zip(mut state.writer, piece.data)?
+}
+
+priv fn pack_plan(options: Options, items: [Source], cap: u64, jobs: std.sync.Channel<ZipJob>,
+                  replies: std.sync.Channel<ZipReply>, mut state: PackState)
+                  needs { Native, std.mem.Arena } fails { Error } {
+    let scratch = deflate.CompressScratch.new()
+    let bytes = Vec.new<u8>()
+    let sample = Vec.new<u8>()
+    let entry: u64 = 0
+    let part: u64 = 0
+    let method_level: u8 = 0
+    let finishing: u64 = 0
+    let taken: u64 = 0
+    let record = ZipRecord { start: 0, method: 0, flags: 0x0800 }
+    while finishing < items.len() {
+        while entry < items.len() && state.queued - state.next < cap {
+            poll()?
+            let item = items[entry]
+            if part == 0 { method_level = choose_level(item, options, mut bytes, mut sample, mut scratch)? }
+            let count = std.num.min(ZIP_CHUNK, item.size - part)
+            let last = part + count == item.size
+            let job = ZipJob { index: state.queued, path: item.path.clone(), offset: part,
+                               size: count, last, level: method_level, adaptive_store: options.adaptive_store }
+            if jobs.send(move job).is_err() { fail Error.Io }
+            state.queued += 1
+            if last {
+                entry += 1
+                part = 0
+            } else {
+                part += count
+            }
+        }
+        let item = items[finishing]
+        let chunks = std.num.max(1u64, (item.size + ZIP_CHUNK - 1) / ZIP_CHUNK)
+        if taken == 0 {
+            if options.progress && !item.directory { Native.progress_name(item.name) }
+            record = ZipRecord { start: state.writer.offset, method: 0, flags: if chunks == 1 { 0x0800 } else { 0x0808 } }
+        }
+        let previous = record.size
+        zip_take(item, chunks, mut record, replies, mut state)?
+        if options.progress { Native.progress_add(record.size - previous, 0) }
+        taken += 1
+        if taken == chunks {
+            if record.size != item.size { fail Error.Io }
+            zip_complete(mut state.writer, item.name, item.directory, record, mut state.header)?
+            if options.progress && !item.directory { Native.progress_add(0, 1) }
+            finishing += 1
+            taken = 0
+        }
+    }
+    zip_finish(state.writer)?
+}
+
+priv fn run_pack_workers(options: Options, items: [Source], count: u64, jobs: std.sync.Channel<ZipJob>,
+                         replies: std.sync.Channel<ZipReply>, mut state: PackState) -> Result<(), Error>
+                         needs { Native, std.mem.Arena, std.tasks.Tasks } {
+    if count == 0 {
+        let verdict = try pack_plan(options, items, options.threads * 2, jobs, replies, mut state)
+        jobs.close()
+        replies.close()
+        return verdict
+    }
+    scope {
+        let worker = fork { zip_pack_worker(jobs, replies) }
+        let verdict = run_pack_workers(options, items, count - 1, jobs, replies, mut state)
+        std.tasks.Task.join_ok(move worker)
+        verdict
+    }
+}
+
+priv fn create_zip(options: Options, items: [Source], target: str) needs { Native, std.mem.Arena, std.tasks.Tasks } fails { Error } {
+    let file = Native.open(cpath(target)?, 1)
+    if file == 0 { fail Error.Io }
+    if options.progress {
+        let bytes: u64 = 0
+        let files: u64 = 0
+        for item in items {
+            if !item.directory {
+                bytes += item.size
+                files += 1
+            }
+        }
+        Native.progress_begin(1, bytes, files, "")
+    }
+    let verdict: Result<(), Error> = try {
+        let cap = options.threads * 2
+        let jobs = std.sync.Channel.new<ZipJob>(cap)
+        let replies = std.sync.Channel.new<ZipReply>(cap)
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move replies)
+        let state = PackState { writer: ZipWriter { file } }
+        run_pack_workers(options, items, options.threads, jobs, replies, mut state)?
+    }
+    let closed = Native.close(file)
+    verdict?
+    if closed != 1 { fail Error.Io }
+}

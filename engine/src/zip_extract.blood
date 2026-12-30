@@ -1,0 +1,96 @@
+namespace bloodzip
+
+priv struct ZipTarget {
+    index: u32,
+    path: str,
+    size: u64,
+    name: str,
+}
+
+priv fn extract_worker(archive: u64, files: [ZipTarget], next: std.sync.Atomic<u64>,
+                       failed: std.sync.Atomic<bool>, report: u32) needs { Native } {
+    let event = Native.zip_event()
+    if event == 0 {
+        failed.store(true, .Relaxed)
+        return
+    }
+    defer Native.zip_event_close(event)
+    while !failed.load(.Relaxed) && Native.cancelled() == 0 {
+        let index = next.fetch_add(1, .Relaxed)
+        if index >= files.len() { return }
+        let item = files[index]
+        if report != 0 { Native.progress_name(item.name) }
+        let success = provide { std.mem.Arena } {
+            let path = try cpath(item.path)
+            if path is .Ok(name) {
+                Native.zip_extract(archive, item.index, name, item.size, event, report) == 1
+            } else { false }
+        }
+        if !success {
+            failed.store(true, .Relaxed)
+            return
+        }
+    }
+}
+
+priv fn run_extract_workers(archive: u64, files: [ZipTarget], count: u64, next: std.sync.Atomic<u64>,
+                            failed: std.sync.Atomic<bool>, report: u32) needs { Native, std.tasks.Tasks } {
+    if count <= 1 {
+        extract_worker(archive, files, next, failed, report)
+        return
+    }
+    scope {
+        let worker = fork { extract_worker(archive, files, next, failed, report) }
+        run_extract_workers(archive, files, count - 1, next, failed, report)
+        std.tasks.Task.join_ok(move worker)
+    }
+}
+
+priv fn extract_zip(options: Options, target: str) needs { Native, std.mem.Arena, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let archive = Native.zip_open(cpath(options.input)?)
+    if archive == 0 { fail Error.InvalidArchive }
+    defer Native.zip_close(archive)
+    let count = Native.zip_count(archive)
+    if count > MAX_ENTRIES { fail Error.OutputLimit }
+    let names = Vec.filled<u8>(65536, 0)
+    let remaining = options.max_output
+    let files = Vec.new<ZipTarget>()
+    let last_parent = ""
+    let file_count: u64 = 0
+    for index in 0..count {
+        poll()?
+        let size: u64 = 0
+        let length = Native.zip_entry(archive, index.to_u32(), mut names.slice_mut(0, 65536), mut size)
+        if length < 1 { fail Error.InvalidArchive }
+        if size > remaining { fail Error.OutputLimit }
+        remaining -= size
+        let name = std.text.from_utf8_slice(names[0..length.to_u64()]) ?? fail Error.UnsafePath
+        let clean = safe_zip_name(name)?
+        let directory = Native.zip_directory(archive, index.to_u32()) != 0
+        if !directory { file_count += 1 }
+        if options.progress_plan { continue }
+        let path = std.path.join(target, clean)
+        if directory {
+            std.sys.Fs.make_dir_all(path) ?? fail Error.Io
+        } else {
+            let parent = std.path.parent(path) ?? fail Error.UnsafePath
+            if parent != last_parent {
+                std.sys.Fs.make_dir_all(parent) ?? fail Error.Io
+                last_parent = move parent
+            }
+            files.push(ZipTarget { index: index.to_u32(), path: move path, size, name: if options.progress { move clean } else { "" } })
+        }
+    }
+    let total = options.max_output - remaining
+    if options.progress_plan {
+        Native.progress_plan(1, total, file_count)
+        return
+    }
+    if options.progress { Native.progress_begin(1, total, file_count, "") }
+    if files.is_empty() { return }
+    let next = std.sync.Atomic.new(0u64)
+    let failed = std.sync.Atomic.new(false)
+    run_extract_workers(archive, files, std.num.min(options.threads, files.len()), next, failed, if options.progress { 1 } else { 0 })
+    poll()?
+    if failed.load(.Relaxed) { fail Error.InvalidArchive }
+}

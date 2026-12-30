@@ -1,0 +1,14 @@
+Package {
+    name: "bloodzip"
+    version: "0.2.1"
+    src: "src"
+    entry: "bloodzip.main"
+    deps: [Dep { name: "lz4", source: .Path { path: "vendor/blood-lz4" } }, Dep { name: "bloodzip.deflate", source: .Path { path: "vendor/blood-deflate" } }]
+    ffi: Ffi {
+        symbols: ["fz_*"]
+        windows: Link {
+            c_sources: ["native/windows.c", "native/gpu.c", "native/progress.c", "vendor/miniz/miniz.c", "vendor/lz4/lz4.c", "vendor/lz4/lz4hc.c", "vendor/lz4/lz4frame.c", "vendor/lz4/xxhash.c"]
+            include_dirs: ["vendor/miniz", "vendor/lz4"]
+        }
+    }
+}

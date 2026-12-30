@@ -1,0 +1,68 @@
+namespace bloodzip
+
+priv shareable extern service Native {
+    fn install() -> i32 = "fz_install"
+    fn cancelled() -> i32 = "fz_cancelled"
+    fn probe(path: std.ffi.CStr, mut size: u64) -> i32 = "fz_probe"
+    fn kind(path: std.ffi.CStr) -> i32 = "fz_kind"
+    fn stage(target: std.ffi.CStr, directory: u32, mut path: [u8]) -> i32 = "fz_stage"
+    fn publish(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "fz_publish"
+    fn open(path: std.ffi.CStr, writing: u32) -> u64 = "fz_open"
+    fn read(handle: u64, mut bytes: [u8]) -> i64 = "fz_read"
+    fn write(handle: u64, bytes: [u8]) -> i32 = "fz_write"
+    fn close(handle: u64) -> i32 = "fz_close"
+    fn length(handle: u64) -> i64 = "fz_length"
+    fn seek(handle: u64, offset: u64) -> i32 = "fz_seek"
+    fn progress_begin(known: u32, bytes: u64, files: u64, name: [u8]) = "fz_progress_begin"
+    fn progress_plan(known: u32, bytes: u64, files: u64) = "fz_progress_plan"
+    fn progress_add(bytes: u64, files: u64) = "fz_progress_add"
+    fn progress_name(name: [u8]) = "fz_progress_name"
+    fn progress_finish(success: u32) = "fz_progress_finish"
+    fn workers() -> u32 = "fz_workers"
+    fn zip_open(path: std.ffi.CStr) -> u64 = "fz_zip_open"
+    fn zip_event() -> u64 = "fz_zip_event"
+    fn zip_event_close(event: u64) = "fz_zip_event_close"
+    fn zip_count(handle: u64) -> u64 = "fz_zip_count"
+    fn zip_entry(handle: u64, index: u32, mut name: [u8], mut size: u64) -> i32 = "fz_zip_entry"
+    fn zip_directory(handle: u64, index: u32) -> i32 = "fz_zip_directory"
+    fn zip_extract(handle: u64, index: u32, path: std.ffi.CStr, size: u64, event: u64, report: u32) -> i32 = "fz_zip_extract"
+    fn zip_close(handle: u64) = "fz_zip_close"
+    fn lz4_open() -> u64 = "fz_lz4_open"
+    fn lz4_close(context: u64) = "fz_lz4_close"
+    fn lz4_pull(context: u64, input: [u8], mut out: [u8], mut used: u64, mut produced: u64) -> i64 = "fz_lz4_pull"
+    fn cuda_probe() -> i32 = "fz_cuda_probe"
+    fn gpu_open() -> u64 = "fz_gpu_open"
+    fn gpu_close(handle: u64) = "fz_gpu_close"
+    fn gpu_compress(handle: u64, input: [u8], mut output: [u8]) -> i64 = "fz_gpu_compress"
+}
+
+@derive(Show, Copy)
+priv enum Error {
+    Usage,
+    Io,
+    UnsafePath,
+    Cancelled,
+    InvalidArchive,
+    OutputLimit,
+    TargetUnavailable,
+    GpuUnavailable,
+}
+
+priv fn poll() needs { Native } fails { Error } {
+    if Native.cancelled() != 0 { fail Error.Cancelled }
+}
+
+priv fn stage(target: str, directory: u32) -> str needs { Native, std.mem.Arena } fails { Error } {
+    let name = Vec.filled<u8>(131072, 0)
+    let count = Native.stage(cpath(target)?, directory, mut name.slice_mut(0, 131072))
+    if count <= 0 { fail Error.TargetUnavailable }
+    std.text.from_utf8_slice(name[0..count.to_u64()]) ?? fail Error.UnsafePath
+}
+
+priv fn write(handle: u64, bytes: [u8]) needs { Native } fails { Error } {
+    if Native.write(handle, bytes) != 1 { fail Error.Io }
+}
+
+priv fn cpath(path: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(path) ?? fail Error.UnsafePath
+}

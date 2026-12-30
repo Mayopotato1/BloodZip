@@ -1,0 +1,153 @@
+namespace bloodzip
+
+priv const ZIP_CHUNK: u64 = 1_048_576
+priv const MAX_DIRECTORY_BYTES: u64 = 134_217_728
+
+priv struct ZipWriter {
+    file: u64,
+    offset: u64 = 0,
+    count: u64 = 0,
+    central: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+@derive(Copy)
+priv struct ZipRecord {
+    start: u64,
+    size: u64 = 0,
+    compressed: u64 = 0,
+    crc: u32 = 0,
+    method: u16,
+    flags: u16,
+}
+
+priv fn append_zip(mut writer: ZipWriter, bytes: [u8]) needs { Native } fails { Error } {
+    write(writer.file, bytes)?
+    writer.offset += bytes.len()
+}
+
+priv fn zip_sizes(mut buf: std.bytes.Bytes, record: ZipRecord) {
+    buf.push_u32_le(record.crc)
+    buf.push_u32_le(0xffffffff)
+    buf.push_u32_le(0xffffffff)
+}
+
+priv fn zip_extra(mut buf: std.bytes.Bytes, record: ZipRecord, central: bool) {
+    buf.push_u16_le(1)
+    buf.push_u16_le(if central { 24 } else { 16 })
+    buf.push_u64_le(record.size)
+    buf.push_u64_le(record.compressed)
+    if central { buf.push_u64_le(record.start) }
+}
+
+priv fn zip_header(mut writer: ZipWriter, name: str, record: ZipRecord, mut header: std.bytes.Bytes) needs { Native } fails { Error } {
+    header.clear()
+    header.push_u32_le(0x04034b50)
+    header.push_u16_le(45)
+    header.push_u16_le(record.flags)
+    header.push_u16_le(record.method)
+    header.push_u32_le(0x00210000)
+    zip_sizes(mut header, record)
+    header.push_u16_le(name.len().to_u16())
+    header.push_u16_le(20)
+    header.push_str(name)
+    zip_extra(mut header, record, false)
+    append_zip(mut writer, header.view_of())?
+}
+
+priv fn zip_complete(mut writer: ZipWriter, name: str, directory: bool, record: ZipRecord, mut header: std.bytes.Bytes) needs { Native } fails { Error } {
+    if record.flags & 8 != 0 {
+        header.clear()
+        header.push_u32_le(0x08074b50)
+        header.push_u32_le(record.crc)
+        header.push_u64_le(record.compressed)
+        header.push_u64_le(record.size)
+        append_zip(mut writer, header.view_of())?
+    }
+    if writer.central.len() + name.len() + 74 > MAX_DIRECTORY_BYTES { fail Error.OutputLimit }
+    writer.central.push_u32_le(0x02014b50)
+    writer.central.push_u16_le(45)
+    writer.central.push_u16_le(45)
+    writer.central.push_u16_le(record.flags)
+    writer.central.push_u16_le(record.method)
+    writer.central.push_u32_le(0x00210000)
+    zip_sizes(mut writer.central, record)
+    writer.central.push_u16_le(name.len().to_u16())
+    writer.central.push_u16_le(28)
+    writer.central.push_u16_le(0)
+    writer.central.push_u16_le(0)
+    writer.central.push_u16_le(0)
+    writer.central.push_u32_le(if directory { 16 } else { 0 })
+    writer.central.push_u32_le(0xffffffff)
+    writer.central.push_str(name)
+    zip_extra(mut writer.central, record, true)
+    writer.count += 1
+}
+
+priv fn zip_finish(writer: ZipWriter) needs { Native } fails { Error } {
+    write(writer.file, writer.central.view_of())?
+    let end = std.bytes.Bytes.with_capacity(98)
+    end.push_u32_le(0x06064b50)
+    end.push_u64_le(44)
+    end.push_u16_le(45)
+    end.push_u16_le(45)
+    end.push_u64_le(0)
+    end.push_u64_le(writer.count)
+    end.push_u64_le(writer.count)
+    end.push_u64_le(writer.central.len())
+    end.push_u64_le(writer.offset)
+    end.push_u32_le(0x07064b50)
+    end.push_u32_le(0)
+    end.push_u64_le(writer.offset + writer.central.len())
+    end.push_u32_le(1)
+    end.push_u32_le(0x06054b50)
+    end.push_u32_le(0)
+    end.push_u16_le(0xffff)
+    end.push_u16_le(0xffff)
+    end.push_u32_le(0xffffffff)
+    end.push_u32_le(0xffffffff)
+    end.push_u16_le(0)
+    write(writer.file, end.view_of())?
+}
+
+priv fn crc_apply(matrix: [u32; 32], value: u32) -> u32 {
+    let index: u64 = 0
+    let remaining = value
+    let output: u32 = 0
+    while remaining != 0 {
+        if remaining & 1 != 0 { output ^= matrix[index] }
+        remaining >>= 1
+        index += 1
+    }
+    output
+}
+
+priv fn crc_square(matrix: [u32; 32]) -> [u32; 32] {
+    let squared = [0u32; 32]
+    for i in 0..32 { squared[i] = crc_apply(matrix, matrix[i]) }
+    squared
+}
+
+/// CRC-32 concatenation by powers of the zero-byte linear operator over GF(2).
+priv fn crc_powers() -> [[u32; 32]; 64] {
+    let bit = [0u32; 32]
+    bit[0] = 0xedb88320
+    for i in 1..32 { bit[i] = 1u32 << (i - 1).to_u32() }
+    let powers = [[0u32; 32]; 64]
+    powers[0] = crc_square(crc_square(crc_square(bit)))
+    for i in 1..64 { powers[i] = crc_square(powers[i - 1]) }
+    powers
+}
+
+priv const CRC_POWERS: [[u32; 32]; 64] = crc_powers()
+
+priv fn crc_append(previous: u32, next: u32, next_size: u64) -> u32 {
+    let left = previous
+    let size = next_size
+    let index: u64 = 0
+    while size != 0 {
+        if size & 1 != 0 { left = crc_apply(CRC_POWERS[index], left) }
+        size >>= 1
+        index += 1
+    }
+    left ^ next
+}

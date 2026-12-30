@@ -1,0 +1,75 @@
+namespace bloodzip
+
+priv const GPU_BATCH: u64 = 4_194_304
+priv const GPU_WIRE: u64 = 8_454_144
+
+priv fn cpu_zstd_batch(input: [u8], threads: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out = Vec.new<u8>()
+    let at: u64 = 0
+    while at < input.len() {
+        let jobs = Vec.new<FrameInput>()
+        for _ in 0..threads {
+            if at == input.len() { break }
+            let end = std.num.min(input.len(), at + CHUNK)
+            let piece = Vec.new<u8>()
+            piece.push_bytes(input[at..end])
+            jobs.push(FrameInput { format: .Zstd, data: move piece })
+            at = end
+        }
+        let frames = std.tasks.par_map(jobs, |job: FrameInput| -> Vec<u8> { encode_frame(job) })
+        for frame in frames { out.push_bytes(frame) }
+    }
+    out
+}
+
+priv fn verify_gpu(input: [u8], wire: [u8]) -> bool {
+    let decoded = std.compress.zstd.decompress(wire, input.len()) ?? return false
+    decoded.view_of() == input
+}
+
+priv fn compress_zstd_gpu(options: Options, input: u64, output: u64, gpu: u64) needs { Native, std.tasks.Tasks, std.sys.Stdio } fails { Error } {
+    let batch = Vec.filled<u8>(GPU_BATCH, 0)
+    let gpu_wire = Vec.filled<u8>(GPU_WIRE, 0)
+    let first = true
+    let prefer_gpu = true
+    while true {
+        poll()?
+        let count = Native.read(input, mut batch.slice_mut(0, GPU_BATCH))
+        if count < 0 { fail Error.Io }
+        if count == 0 {
+            if first { write(output, std.compress.zstd.compress([]))? }
+            return
+        }
+        let data = batch[0..count.to_u64()]
+        let gpu_start = std.perf.now_ns()
+        let length = if prefer_gpu { Native.gpu_compress(gpu, data, mut gpu_wire.slice_mut(0, GPU_WIRE)) } else { -1 }
+        let gpu_elapsed = std.perf.now_ns() - gpu_start
+        if first {
+            let verified = length > 0 && verify_gpu(data, gpu_wire[0..length.to_u64()])
+            if options.mode == .Gpu {
+                if !verified { fail Error.GpuUnavailable }
+                std.sys.Stdio.eprintln("bloodzip: Zstandard packing on GPU")
+            } else {
+                let cpu_start = std.perf.now_ns()
+                let encoded = cpu_zstd_batch(data, options.threads)
+                let cpu_elapsed = std.perf.now_ns() - cpu_start
+                // Include CUDA transfer time and require a speed margin without a large ratio penalty.
+                prefer_gpu = verified && gpu_elapsed + gpu_elapsed / 8 < cpu_elapsed &&
+                    length.to_u64() <= encoded.len() + encoded.len() / 10
+                if !prefer_gpu { write(output, encoded)? }
+                let backend = if prefer_gpu { "GPU" } else { "CPU" }
+                std.sys.Stdio.eprintln("bloodzip: Zstandard auto selected $backend")
+            }
+        } else if prefer_gpu && length <= 0 {
+            if options.mode == .Gpu { fail Error.GpuUnavailable }
+            prefer_gpu = false
+            std.sys.Stdio.eprintln("bloodzip: GPU batch failed, continuing on CPU")
+            write(output, cpu_zstd_batch(data, options.threads))?
+        } else if !prefer_gpu {
+            write(output, cpu_zstd_batch(data, options.threads))?
+        }
+        if prefer_gpu { write(output, gpu_wire[0..length.to_u64()])? }
+        if options.progress { Native.progress_add(data.len(), 0) }
+        first = false
+    }
+}

@@ -1,0 +1,63 @@
+namespace bloodzip.deflate
+
+priv const WINDOW: u64 = 32768
+priv const BLOCK: u64 = 32768
+priv const CHAIN: u64 = 96
+priv const LENGTH_BASE: [u16; 29] = std.compress.deflate.LENGTH_BASE
+priv const LENGTH_EXTRA: [u8; 29] = std.compress.deflate.LENGTH_EXTRA
+priv const DIST_BASE: [u16; 30] = std.compress.deflate.DIST_BASE
+priv const DIST_EXTRA: [u8; 30] = std.compress.deflate.DIST_EXTRA
+
+priv fn stored_block_count(n: u64) -> u64 { std.compress.deflate.stored_block_count(n) }
+
+priv fn finish_chunk(mut w: BitWriter, mut out: Vec<u8>) {
+    if w.continuing { emit_stored(mut w, mut out, [], 0, 0, false) }
+    else { flush_bits(mut w, mut out) }
+}
+
+priv fn deflate_level_inner(input: [u8], level: u8, mut sc: EncScratch, mut out: Vec<u8>, final: bool) {
+    let n: u64 = input.len()
+    let w = BitWriter { acc: 0, nb: 0, continuing: !final }
+    if level == 0u8 {
+        let chunks: u64 = stored_block_count(n)
+        out.reserve_u8(n + chunks * 5)
+        emit_stored_multi(mut w, mut out, input, 0, n, true)
+        finish_chunk(mut w, mut out)
+        return
+    }
+    if n < 4 {
+        out.reserve_u8(n + 2)
+        emit_tiny_fixed_literals(mut w, mut out, input)
+        finish_chunk(mut w, mut out)
+        return
+    }
+    out.reserve_u8(n / 2 + 64)
+    if n <= 256 {
+        deflate_small_256(mut w, mut out, input)
+        finish_chunk(mut w, mut out)
+        return
+    }
+    if n <= 1_024 {
+        deflate_small_1024(mut w, mut out, input)
+        finish_chunk(mut w, mut out)
+        return
+    }
+    let lv: u8 = if level > 9u8 { 9u8 } else { level }
+    if lv <= 2u8 {
+        deflate_one_table(mut w, mut out, input, lv, mut sc)
+    } else if lv == 3u8 {
+        deflate_two_tables(mut w, mut out, input, mut sc)
+    } else if lv <= 5u8 {
+        let depth: u64 = if lv == 4u8 { 1 } else { 3 }
+        let apart: u64 = if lv == 4u8 { 2_048 } else { 1_024 }
+        deflate_lazy(mut w, mut out, input, depth, apart, mut sc)
+    } else {
+        deflate_planned(mut w, mut out, input, lv, mut sc)
+    }
+    finish_chunk(mut w, mut out)
+}
+
+/// Appends an independent byte-aligned RFC 1951 chunk. Only the last chunk sets BFINAL.
+pub fn compress_chunk(input: [u8], level: u8, final: bool, mut scratch: CompressScratch, mut out: Vec<u8>) {
+    deflate_level_inner(input, level, mut scratch.sc, mut out, final)
+}

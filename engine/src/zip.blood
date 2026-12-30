@@ -1,0 +1,66 @@
+namespace bloodzip
+
+priv const MAX_ENTRIES: u64 = 1_000_000
+
+priv struct Source {
+    path: str,
+    name: str,
+    directory: bool,
+    size: u64,
+}
+
+priv fn safe_zip_name(name: str) -> str fails { Error } {
+    let normalized = name.replace("\\", "/")
+    let limit = if normalized.ends_with("/") { normalized.len() - 1 } else { normalized.len() }
+    let value = normalized[0..limit].clone()
+    if value.is_empty() || value.len() > 4096 { fail Error.UnsafePath }
+    for part in value.split("/") {
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { fail Error.UnsafePath }
+        for ch in part.chars() {
+            if ch < 32 || ch == 58 || ch == 60 || ch == 62 || ch == 34 || ch == 124 || ch == 63 || ch == 42 {
+                fail Error.UnsafePath
+            }
+        }
+        let dot = part.find(".") ?? part.len()
+        let stem = std.text.ascii_lower_str(part[0..dot].trim())
+        if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$" {
+            fail Error.UnsafePath
+        }
+        if stem.starts_with("com") || stem.starts_with("lpt") {
+            let suffix = stem[3..stem.len()]
+            if suffix == "¹" || suffix == "²" || suffix == "³" || (suffix.len() == 1 && suffix.byte(0) >= 49 && suffix.byte(0) <= 57) {
+                fail Error.UnsafePath
+            }
+        }
+    }
+    value
+}
+
+priv fn scan(root: str, prefix: str, depth: u64, mut items: Vec<Source>) needs { Native, std.mem.Arena, std.sys.Fs } fails { Error } {
+    if depth > 256 { fail Error.UnsafePath }
+    let entries = std.sys.Fs.list(root) ?? fail Error.Io
+    for entry in entries {
+        poll()?
+        if items.len() >= MAX_ENTRIES { fail Error.OutputLimit }
+        let path = std.path.join(root, entry.name)
+        let name = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+        let _ = safe_zip_name(name)?
+        let size: u64 = 0
+        let kind = Native.probe(cpath(path)?, mut size)
+        if kind == 2 {
+            items.push(Source { path: path.clone(), name: "$name/", directory: true, size: 0 })
+            scan(path, name, depth + 1, mut items)?
+        } else if kind == 1 {
+            items.push(Source { path: move path, name: move name, directory: false, size })
+        } else {
+            fail Error.UnsafePath
+        }
+    }
+}
+
+priv fn collect(root: str) -> Vec<Source> needs { Native, std.mem.Arena, std.sys.Fs } fails { Error } {
+    let items = Vec.new<Source>()
+    scan(root, "", 0, mut items)?
+    items
+}
+

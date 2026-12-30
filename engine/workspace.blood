@@ -1,0 +1,4 @@
+Workspace {
+    members: [".", "vendor/blood-lz4", "vendor/blood-deflate"]
+    toolchain: "0.0.26"
+}
