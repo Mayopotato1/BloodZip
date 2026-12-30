@@ -2,6 +2,9 @@
 
 BloodZip is an experimental Windows archive utility written primarily in the [Blood programming language](https://github.com/anomalyco/blood). It combines a parallel ZIP engine with a small native File Explorer integration.
 
+> [!WARNING]
+> **BloodZip is currently in early alpha.** NVIDIA nvCOMP GPU acceleration is experimental, has undergone limited testing, and is disabled by default. Use GPU mode with caution and keep backups of important files.
+
 ## Features
 
 - ZIP and ZIP64 with Store and DEFLATE, including parallel compression of large entries and parallel extraction across files.
